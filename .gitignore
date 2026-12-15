@@ -1,0 +1,10 @@
+# secrets and personal documents never go to git
+.streamlit/secrets.toml
+*.docx
+*.pdf
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

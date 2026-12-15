@@ -1,0 +1,5 @@
+streamlit==1.68.0
+anthropic==2.21.0
+fastembed==0.10.0
+python-docx==1.2.0
+numpy==2.5.5
