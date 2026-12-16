@@ -1,4 +1,4 @@
-"""Resume RAG Assistant: Streamlit UI over a .docx resume, answered by Claude."""
+"""Resume RAG Assistant: Streamlit UI over a .docx resume, answered by Claude or Groq."""
 
 from __future__ import annotations
 
@@ -11,18 +11,12 @@ import streamlit as st
 from docx.opc.exceptions import PackageNotFoundError
 from streamlit.errors import StreamlitSecretNotFoundError
 
+from rag import groq_llm, llm
 from rag.index import EMBED_MODEL, ResumeIndex, load_embedder, split_requirements
 from rag.ingest import chunk_sections, load_docx
-from rag.llm import (
-    CHAT_SYSTEM,
-    INTERVIEW_SYSTEM,
-    JOB_MATCH_SYSTEM,
-    MODEL,
-    StreamResult,
-    build_context,
-    make_client,
-    stream_answer,
-)
+from rag.llm import CHAT_SYSTEM, INTERVIEW_SYSTEM, JOB_MATCH_SYSTEM, StreamResult, build_context
+
+BACKENDS = {llm.PROVIDER: llm, groq_llm.PROVIDER: groq_llm}
 
 INTERVIEW_QUERIES = [
     "key projects, achievements and measurable impact",
@@ -49,9 +43,20 @@ def get_embedder():
     return load_embedder()
 
 
+def choose_backend() -> tuple[str, str | None]:
+    """Claude when ANTHROPIC_API_KEY is set, else Groq when RAG_GROQ_API_KEY is set.
+
+    With neither key, Claude's SDK looks for credentials itself (`ant auth login`).
+    """
+    anthropic_key, groq_key = secret("ANTHROPIC_API_KEY"), secret("RAG_GROQ_API_KEY")
+    if groq_key and not anthropic_key:
+        return groq_llm.PROVIDER, groq_key
+    return llm.PROVIDER, anthropic_key
+
+
 @st.cache_resource
-def get_client(api_key: str | None):
-    return make_client(api_key)
+def get_client(provider: str, api_key: str | None):
+    return BACKENDS[provider].make_client(api_key)
 
 
 def require_password() -> None:
@@ -72,17 +77,21 @@ def require_password() -> None:
 
 
 def reset_conversation() -> None:
-    st.session_state.api_messages = []  # exactly what was sent to Claude; append-only
+    st.session_state.api_messages = []  # exactly what was sent to the LLM; append-only
     st.session_state.chat_log = []  # what the chat tab displays
     st.session_state.job_match = None
     st.session_state.interview = None
 
 
-def init_state() -> None:
+def init_state(provider: str) -> None:
     if "index" not in st.session_state:
         st.session_state.index = None
         st.session_state.doc_digest = None
         st.session_state.doc_name = None
+        reset_conversation()
+    # Chat history is kept in the provider's own message format.
+    if st.session_state.get("provider") != provider:
+        st.session_state.provider = provider
         reset_conversation()
 
 
@@ -116,12 +125,12 @@ def render_sources(hits) -> None:
             st.caption(chunk.text.replace("\n", "  \n"))
 
 
-def usage_caption(result: StreamResult) -> str:
+def usage_caption(result: StreamResult, model: str) -> str:
     final = result.final
     if final is None:
         return ""
     note = f"{final.usage.input_tokens:,} input · {final.usage.output_tokens:,} output tokens"
-    if final.model != MODEL:
+    if final.model != model:
         note += f" · answered by fallback model {final.model}"
     return note
 
@@ -140,18 +149,20 @@ def _with_indicator(chunks, placeholder):
 
 def run_llm(system: str, messages: list, effort: str) -> tuple[str, StreamResult, str]:
     """Stream an answer into the current container; return text, result and caption."""
-    client = get_client(secret("ANTHROPIC_API_KEY"))
+    provider, api_key = choose_backend()
+    backend = BACKENDS[provider]
+    client = get_client(provider, api_key)
     result = StreamResult()
     placeholder = st.empty()
     text = st.write_stream(
-        _with_indicator(stream_answer(client, system, messages, effort, result), placeholder)
+        _with_indicator(backend.stream_answer(client, system, messages, effort, result), placeholder)
     )
     text = text if isinstance(text, str) else ""
     if result.error:
         st.error(result.error)
     elif result.notice:
         st.warning(result.notice)
-    caption = usage_caption(result)
+    caption = usage_caption(result, backend.MODEL)
     if caption:
         st.caption(caption)
     return text, result, caption
@@ -263,7 +274,9 @@ def interview_tab(index: ResumeIndex, top_k: int, effort: str, show_sources: boo
 # ---------- page ----------
 
 require_password()
-init_state()
+PROVIDER, _ = choose_backend()
+MODEL = BACKENDS[PROVIDER].MODEL
+init_state(PROVIDER)
 
 with st.sidebar:
     st.header("Resume")
@@ -275,7 +288,7 @@ with st.sidebar:
     st.header("Settings")
     top_k = st.slider("Excerpts per question (top-k)", min_value=2, max_value=8, value=4)
     effort = st.selectbox(
-        "Claude effort",
+        "Reasoning effort",
         ["low", "medium", "high"],
         index=1,
         help="Higher effort thinks longer: better on hard questions, slower and costlier.",
@@ -293,11 +306,11 @@ with st.sidebar:
             f"Indexed **{st.session_state.doc_name}**: "
             f"{len(index.sections)} sections, {len(index.chunks)} chunks."
         )
-    st.caption(f"LLM: {MODEL} · Embeddings: {EMBED_MODEL}")
+    st.caption(f"LLM: {PROVIDER} {MODEL} · Embeddings: {EMBED_MODEL}")
 
 st.title("Resume RAG Assistant")
 st.caption(
-    "Answers come from Claude, grounded in resume excerpts retrieved for each question."
+    f"Answers come from {PROVIDER} ({MODEL}), grounded in resume excerpts retrieved for each question."
 )
 
 if st.session_state.index is None:

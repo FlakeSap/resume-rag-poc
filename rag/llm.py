@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html import escape
+from typing import Any
 
 import anthropic
-from anthropic.types.beta import BetaMessage
 
 from rag.ingest import Chunk
 
+PROVIDER = "Claude"
 MODEL = "claude-opus-5-5"
 MAX_TOKENS = 16000  # cost cap for a public demo; answers are short
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -70,7 +71,7 @@ def build_context(hits: list[tuple[Chunk, float]]) -> str:
 class StreamResult:
     """Filled in by stream_answer once the generator is exhausted."""
 
-    final: BetaMessage | None = None
+    final: Any = None  # a Claude BetaMessage, or rag.groq_llm.FinalMessage
     error: str | None = None
 
     @property
